@@ -15,6 +15,8 @@
 
 #define MSG_KEY 0x434c5631
 #define SHM_KEY 0x434c5632
+#define MSG_TYPE_CREATE 1
+#define MSG_TYPE_CONTROL 2
 #define LOG_DIR "logs"
 #define LOG_PATH "logs/cloudvm.log"
 #define WORKER_PATH "bin/vm_worker"

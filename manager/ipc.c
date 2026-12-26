@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <signal.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/ipc.h>
 #include <sys/msg.h>
@@ -14,6 +15,37 @@
 
 static int msq_id = -1;
 static int shm_id = -1;
+
+static int is_manager_process(pid_t pid)
+{
+    char path[64];
+    char name[32] = "";
+    snprintf(path, sizeof(path), "/proc/%d/comm", (int)pid);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    if (!fgets(name, sizeof(name), f))
+        name[0] = '\0';
+    fclose(f);
+    return strcmp(name, "manager\n") == 0;
+}
+
+pid_t ipc_running_manager(void)
+{
+    int id = shmget(SHM_KEY, sizeof(struct shm_table), 0);
+    if (id < 0)
+        return 0;
+    struct shm_table *old = shmat(id, NULL, 0);
+    if (old == (void *)-1)
+        return 0;
+    pid_t pid = 0;
+    if (old->active && is_manager_process(old->manager_pid))
+        pid = old->manager_pid;
+    else
+        old->active = 0;
+    shmdt(old);
+    return pid;
+}
 
 int ipc_create(void)
 {
@@ -93,23 +125,34 @@ static void handle_create(struct vm_request *req)
     buf_put(req);
 }
 
+static int receive(struct vm_request *req, long type)
+{
+    while (msgrcv(msq_id, req, REQ_SIZE, type, 0) < 0) {
+        if (errno != EINTR)
+            return -1;
+    }
+    return 0;
+}
+
 void *request_thread(void *arg)
 {
     (void)arg;
     struct vm_request req;
-    while (g_running) {
-        ssize_t n = msgrcv(msq_id, &req, REQ_SIZE, 0, 0);
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            break;
-        }
+    while (g_running && receive(&req, MSG_TYPE_CREATE) == 0) {
+        if (g_running && req.op == OP_CREATE)
+            handle_create(&req);
+    }
+    return NULL;
+}
+
+void *control_thread(void *arg)
+{
+    (void)arg;
+    struct vm_request req;
+    while (g_running && receive(&req, MSG_TYPE_CONTROL) == 0) {
         if (!g_running)
             break;
         switch (req.op) {
-        case OP_CREATE:
-            handle_create(&req);
-            break;
         case OP_STOP:
             if (vm_stop(req.vm_id) < 0)
                 log_event("STOP vm%d ignored: no such active VM", req.vm_id);

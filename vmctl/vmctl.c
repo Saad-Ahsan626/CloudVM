@@ -47,7 +47,7 @@ static int open_queue(void)
 
 static void send_request(int qid, struct vm_request *req)
 {
-    req->mtype = 1;
+    req->mtype = req->op == OP_CREATE ? MSG_TYPE_CREATE : MSG_TYPE_CONTROL;
     if (msgsnd(qid, req, REQ_SIZE, 0) < 0)
         die("vmctl: msgsnd");
 }

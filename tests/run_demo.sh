@@ -9,6 +9,7 @@ make -s || exit 1
 ./bin/manager --policy "$POLICY" &
 MANAGER=$!
 sleep 1
+kill -0 "$MANAGER" 2>/dev/null || exit 1
 
 ./bin/vmctl create --cpu 1 --ram 512  --burst 3000 --prio 3
 ./bin/vmctl create --cpu 1 --ram 512  --burst 2000 --prio 1
@@ -28,13 +29,14 @@ for _ in $(seq 1 120); do
     sleep 1
 done
 
+ZOMBIES=$(ps -o stat= --ppid "$MANAGER" | grep -c '^Z')
+
 ./bin/vmctl shutdown
 wait "$MANAGER"
 
 echo
 echo "================ checks ================"
-ZOMBIES=$(ps -eo stat,comm | grep -c '^Z.*vm_worker')
-echo "Zombie vm_worker processes: $ZOMBIES"
+echo "Zombie processes before shutdown: $ZOMBIES"
 if ipcs -q -m | grep -qi "434c563"; then
     echo "Leftover IPC objects: YES"
 else

@@ -102,6 +102,12 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    pid_t other = ipc_running_manager();
+    if (other > 0) {
+        fprintf(stderr, "Manager is already running (pid %d). Stop it with ./bin/vmctl shutdown.\n",
+                (int)other);
+        return EXIT_FAILURE;
+    }
     if (ipc_create() < 0)
         die("ipc_create");
     g_table->active = 1;
@@ -112,8 +118,12 @@ int main(int argc, char **argv)
     g_table->free_ram = HOST_RAM_MB;
     g_table->start_ms = now_ms();
 
-    if (logger_start() < 0)
-        die("logger_start");
+    if (logger_start() < 0) {
+        perror("Cannot open " LOG_PATH);
+        ipc_destroy();
+        return EXIT_FAILURE;
+    }
+    signal(SIGPIPE, SIG_IGN);
     install_sigchld_handler();
 
     sigset_t stop_set;
@@ -126,9 +136,11 @@ int main(int argc, char **argv)
     scheduler_config(policy, quantum_ms);
 
     pthread_t req_tid;
+    pthread_t ctl_tid;
     pthread_t alloc_tid;
     pthread_t sched_tid;
     start_thread(&req_tid, request_thread, "request thread");
+    start_thread(&ctl_tid, control_thread, "control thread");
     start_thread(&alloc_tid, allocator_thread, "allocator thread");
     start_thread(&sched_tid, scheduler_thread, "scheduler thread");
 
@@ -148,6 +160,7 @@ int main(int argc, char **argv)
     pthread_mutex_unlock(&res_lock);
 
     pthread_join(req_tid, NULL);
+    pthread_join(ctl_tid, NULL);
     pthread_join(alloc_tid, NULL);
     pthread_join(sched_tid, NULL);
 

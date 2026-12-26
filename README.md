@@ -36,7 +36,7 @@ Starts the manager, creates 5 VMs, waits for them to finish, shuts down, and che
 
 - Process creation: each VM is a child process (`fork`, `exec`, `waitpid`, `SIGCHLD`)
 - IPC: message queue (vmctl to manager), shared memory (VM table for monitor), pipe (manager to logger process)
-- Threads: request, allocator and scheduler threads
+- Threads: request, control (stop and shutdown), allocator and scheduler threads
 - Synchronization: bounded buffer with mutex and semaphores, resource counters protected by a mutex and condition variable
 - Deadlock prevention: locks are always taken in the order `table_lock` then `res_lock`
 - CPU scheduling: FCFS, Round Robin, Priority; at most 2 VMs run at once, using `SIGSTOP` and `SIGCONT`

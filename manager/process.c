@@ -41,6 +41,7 @@ int vm_spawn(struct vm *v)
         sigset_t none;
         sigemptyset(&none);
         sigprocmask(SIG_SETMASK, &none, NULL);
+        signal(SIGPIPE, SIG_DFL);
         setpgid(0, 0);
         raise(SIGSTOP);
         execl(WORKER_PATH, "vm_worker", id_arg, burst_arg, (char *)NULL);

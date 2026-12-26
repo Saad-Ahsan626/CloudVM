@@ -15,13 +15,10 @@
 static int log_fd = -1;
 static pid_t logger_pid = -1;
 
-static void logger_child(int read_fd)
+static void logger_child(int read_fd, FILE *f)
 {
     signal(SIGINT, SIG_IGN);
     signal(SIGTERM, SIG_IGN);
-    FILE *f = fopen(LOG_PATH, "a");
-    if (!f)
-        _exit(EXIT_FAILURE);
     fprintf(f, "======== CloudVM manager session ========\n");
     fflush(f);
     char buf[1024];
@@ -46,15 +43,25 @@ int logger_start(void)
     int fds[2];
     if (mkdir(LOG_DIR, 0755) < 0 && errno != EEXIST)
         return -1;
-    if (pipe(fds) < 0)
+    FILE *f = fopen(LOG_PATH, "a");
+    if (!f)
         return -1;
+    if (pipe(fds) < 0) {
+        fclose(f);
+        return -1;
+    }
     pid_t pid = fork();
-    if (pid < 0)
+    if (pid < 0) {
+        fclose(f);
+        close(fds[0]);
+        close(fds[1]);
         return -1;
+    }
     if (pid == 0) {
         close(fds[1]);
-        logger_child(fds[0]);
+        logger_child(fds[0], f);
     }
+    fclose(f);
     close(fds[0]);
     fcntl(fds[1], F_SETFD, FD_CLOEXEC);
     log_fd = fds[1];

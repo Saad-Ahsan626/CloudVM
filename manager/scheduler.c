@@ -28,9 +28,9 @@ static int comes_before(const struct vm *a, const struct vm *b)
     return a->seq < b->seq;
 }
 
-static int update_running(long delta)
+static void add_run_time(long delta)
 {
-    int running = 0;
+    pthread_mutex_lock(&table_lock);
     for (int i = 0; i < g_table->count; i++) {
         struct vm *v = &g_table->vms[i];
         if (v->state != VM_RUNNING)
@@ -39,8 +39,16 @@ static int update_running(long delta)
         v->slice_ms += (int)delta;
         int left = v->burst_ms - v->run_ms;
         v->remaining_ms = left > 0 ? left : 0;
-        running++;
     }
+    pthread_mutex_unlock(&table_lock);
+}
+
+static int count_running(void)
+{
+    int running = 0;
+    for (int i = 0; i < g_table->count; i++)
+        if (g_table->vms[i].state == VM_RUNNING)
+            running++;
     return running;
 }
 
@@ -53,10 +61,10 @@ static int count_ready(void)
     return ready;
 }
 
-static int preempt_expired(int ready)
+static int preempt_expired(int needed)
 {
     int paused = 0;
-    while (paused < ready) {
+    while (paused < needed) {
         struct vm *victim = NULL;
         for (int i = 0; i < g_table->count; i++) {
             struct vm *v = &g_table->vms[i];
@@ -106,14 +114,13 @@ static void dispatch(int running)
     g_table->running = running;
 }
 
-static void schedule_tick(long delta)
+static void schedule_tick(void)
 {
     pthread_mutex_lock(&table_lock);
-    int running = update_running(delta);
+    int running = count_running();
     if (sched_policy == POLICY_RR) {
-        int ready = count_ready();
-        if (ready > 0)
-            running -= preempt_expired(ready);
+        int free_slots = MAX_RUNNING - running;
+        running -= preempt_expired(count_ready() - free_slots);
     }
     dispatch(running);
     pthread_mutex_unlock(&table_lock);
@@ -128,9 +135,10 @@ void *scheduler_thread(void *arg)
         long now = now_ms();
         long delta = now - last;
         last = now;
+        add_run_time(delta);
         if (g_child_exited)
             vm_reap_all();
-        schedule_tick(delta);
+        schedule_tick();
     }
     return NULL;
 }
