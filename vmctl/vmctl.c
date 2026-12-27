@@ -8,10 +8,13 @@
 #include "cloudvm.h"
 #include "utils.h"
 
+#define MAX_BURST_MS 600000
+
 static void usage(void)
 {
     fprintf(stderr,
             "Usage:\n"
+            "  vmctl  (opens the menu)\n"
             "  vmctl create [--cpu N] [--ram MB] [--burst MS] [--prio P] [--count N]\n"
             "  vmctl stop <vm_id>\n"
             "  vmctl list\n"
@@ -52,6 +55,16 @@ static void send_request(int qid, struct vm_request *req)
         die("vmctl: msgsnd");
 }
 
+static void create_vms(struct vm_request *req, int count)
+{
+    int qid = open_queue();
+    for (int i = 0; i < count; i++) {
+        send_request(qid, req);
+        printf("Request sent: create VM (cpu=%d ram=%dMB burst=%dms prio=%d)\n",
+               req->vcpus, req->ram_mb, req->burst_ms, req->priority);
+    }
+}
+
 static int cmd_create(int argc, char **argv)
 {
     struct vm_request req;
@@ -71,7 +84,7 @@ static int cmd_create(int argc, char **argv)
         else if (strcmp(argv[i], "--ram") == 0)
             req.ram_mb = parse_int(argv[++i], 1, HOST_RAM_MB, "ram");
         else if (strcmp(argv[i], "--burst") == 0)
-            req.burst_ms = parse_int(argv[++i], 1, 600000, "burst");
+            req.burst_ms = parse_int(argv[++i], 1, MAX_BURST_MS, "burst");
         else if (strcmp(argv[i], "--prio") == 0)
             req.priority = parse_int(argv[++i], MIN_PRIORITY, MAX_PRIORITY, "prio");
         else if (strcmp(argv[i], "--count") == 0)
@@ -80,25 +93,25 @@ static int cmd_create(int argc, char **argv)
             usage();
     }
 
-    int qid = open_queue();
-    for (int i = 0; i < count; i++) {
-        send_request(qid, &req);
-        printf("Request sent: create VM (cpu=%d ram=%dMB burst=%dms prio=%d)\n",
-               req.vcpus, req.ram_mb, req.burst_ms, req.priority);
-    }
+    create_vms(&req, count);
     return EXIT_SUCCESS;
+}
+
+static void stop_vm(int id)
+{
+    struct vm_request req;
+    memset(&req, 0, sizeof(req));
+    req.op = OP_STOP;
+    req.vm_id = id;
+    send_request(open_queue(), &req);
+    printf("Request sent: stop vm%d\n", id);
 }
 
 static int cmd_stop(int argc, char **argv)
 {
     if (argc != 3)
         usage();
-    struct vm_request req;
-    memset(&req, 0, sizeof(req));
-    req.op = OP_STOP;
-    req.vm_id = parse_int(argv[2], 1, MAX_VMS, "vm id");
-    send_request(open_queue(), &req);
-    printf("Request sent: stop vm%d\n", req.vm_id);
+    stop_vm(parse_int(argv[2], 1, MAX_VMS, "vm id"));
     return EXIT_SUCCESS;
 }
 
@@ -126,10 +139,65 @@ static int cmd_list(void)
     return EXIT_SUCCESS;
 }
 
+static int read_number(const char *text, int min, int max)
+{
+    char line[64];
+    while (1) {
+        printf("%s (%d-%d): ", text, min, max);
+        fflush(stdout);
+        if (!fgets(line, sizeof(line), stdin)) {
+            printf("\n");
+            exit(0);
+        }
+        char *end;
+        long value = strtol(line, &end, 10);
+        if (end != line && *end == '\n' && value >= min && value <= max)
+            return (int)value;
+        printf("Wrong input, try again\n");
+    }
+}
+
+static void menu_create(int many)
+{
+    struct vm_request req;
+    memset(&req, 0, sizeof(req));
+    req.op = OP_CREATE;
+    int count = 1;
+    if (many)
+        count = read_number("How many VMs", 1, MAX_VMS);
+    req.vcpus = read_number("CPUs", 1, HOST_CPUS);
+    req.ram_mb = read_number("RAM in MB", 1, HOST_RAM_MB);
+    req.burst_ms = read_number("Burst time in ms", 1, MAX_BURST_MS);
+    req.priority = read_number("Priority, lower runs first", MIN_PRIORITY, MAX_PRIORITY);
+    create_vms(&req, count);
+}
+
+static int menu(void)
+{
+    while (1) {
+        printf("\nCloudVM Menu\n");
+        printf("1. Create VM\n");
+        printf("2. Create many VMs\n");
+        printf("0. Exit\n\n");
+        int choice = read_number("Enter choice", 0, 2);
+        printf("\n");
+        if (choice == 0)
+            return 0;
+        if (msgget(MSG_KEY, 0) < 0) {
+            printf("Manager is not running\n");
+            continue;
+        }
+        if (choice == 1)
+            menu_create(0);
+        else
+            menu_create(1);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
-        usage();
+        return menu();
     if (strcmp(argv[1], "create") == 0)
         return cmd_create(argc, argv);
     if (strcmp(argv[1], "stop") == 0)

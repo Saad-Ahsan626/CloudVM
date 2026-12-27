@@ -10,6 +10,7 @@
 #include "buffer.h"
 #include "ipc.h"
 #include "logger.h"
+#include "menu.h"
 #include "process.h"
 #include "scheduler.h"
 #include "utils.h"
@@ -139,14 +140,21 @@ int main(int argc, char **argv)
     pthread_t ctl_tid;
     pthread_t alloc_tid;
     pthread_t sched_tid;
+    pthread_t menu_tid;
+    log_event("MANAGER started pid=%d policy=%s quantum=%dms host=%d CPU / %dMB",
+              (int)getpid(), policy_name(policy), quantum_ms, HOST_CPUS, HOST_RAM_MB);
+    int use_menu = menu_available();
+    if (use_menu)
+        logger_hide();
+    else
+        printf("Send requests with ./bin/vmctl, watch with ./bin/monitor, press Ctrl+C to stop.\n");
+
     start_thread(&req_tid, request_thread, "request thread");
     start_thread(&ctl_tid, control_thread, "control thread");
     start_thread(&alloc_tid, allocator_thread, "allocator thread");
     start_thread(&sched_tid, scheduler_thread, "scheduler thread");
-
-    log_event("MANAGER started pid=%d policy=%s quantum=%dms host=%d CPU / %dMB",
-              (int)getpid(), policy_name(policy), quantum_ms, HOST_CPUS, HOST_RAM_MB);
-    printf("Send requests with ./bin/vmctl, watch with ./bin/monitor, press Ctrl+C to stop.\n");
+    if (use_menu)
+        start_thread(&menu_tid, menu_thread, "menu thread");
 
     int sig = 0;
     sigwait(&stop_set, &sig);
@@ -163,6 +171,8 @@ int main(int argc, char **argv)
     pthread_join(ctl_tid, NULL);
     pthread_join(alloc_tid, NULL);
     pthread_join(sched_tid, NULL);
+    if (use_menu)
+        pthread_join(menu_tid, NULL);
 
     vm_kill_all();
     print_summary();

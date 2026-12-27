@@ -5,9 +5,9 @@ BIN = bin
 COMMON_SRC = common/utils.c
 COMMON_HDR = common/cloudvm.h common/utils.h
 MANAGER_SRC = manager/main.c manager/process.c manager/scheduler.c manager/buffer.c \
-              manager/allocator.c manager/ipc.c manager/logger.c
+              manager/allocator.c manager/ipc.c manager/logger.c manager/menu.c
 MANAGER_HDR = manager/manager.h manager/process.h manager/scheduler.h manager/buffer.h \
-              manager/allocator.h manager/ipc.h manager/logger.h
+              manager/allocator.h manager/ipc.h manager/logger.h manager/menu.h
 
 PROGRAMS = $(BIN)/manager $(BIN)/vm_worker $(BIN)/vmctl $(BIN)/monitor
 

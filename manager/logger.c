@@ -13,6 +13,7 @@
 #include "logger.h"
 
 static int log_fd = -1;
+static int hidden = 0;
 static pid_t logger_pid = -1;
 
 static void logger_child(int read_fd, FILE *f)
@@ -87,12 +88,25 @@ void log_event(const char *fmt, ...)
         return;
     if (len >= (int)sizeof(line))
         len = sizeof(line) - 1;
-    fputs(line, stdout);
-    fflush(stdout);
+    if (!hidden) {
+        fputs(line, stdout);
+        fflush(stdout);
+    }
     if (log_fd >= 0) {
         ssize_t w = write(log_fd, line, (size_t)len);
         (void)w;
     }
+}
+
+void logger_hide(void)
+{
+    hidden = 1;
+}
+
+void logger_use_for_vm(void)
+{
+    if (hidden)
+        dup2(log_fd, STDOUT_FILENO);
 }
 
 void logger_stop(void)
