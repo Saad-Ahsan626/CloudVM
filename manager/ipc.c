@@ -9,7 +9,9 @@
 #include "manager.h"
 #include "ipc.h"
 #include "buffer.h"
+#include "diskio.h"
 #include "logger.h"
+#include "paging.h"
 #include "process.h"
 #include "utils.h"
 
@@ -95,9 +97,10 @@ void ipc_destroy(void)
 static void handle_create(struct vm_request *req)
 {
     if (req->vcpus < 1 || req->vcpus > HOST_CPUS || req->ram_mb < 1 ||
-        req->ram_mb > HOST_RAM_MB || req->burst_ms < 1) {
-        log_event("REJECT request: cpu=%d ram=%dMB burst=%dms is outside host limits",
-                  req->vcpus, req->ram_mb, req->burst_ms);
+        req->ram_mb > HOST_RAM_MB || req->disk_mb < 1 || req->disk_mb > HOST_DISK_MB ||
+        req->burst_ms < 1) {
+        log_event("REJECT request: cpu=%d ram=%dMB disk=%dMB burst=%dms is outside host limits",
+                  req->vcpus, req->ram_mb, req->disk_mb, req->burst_ms);
         return;
     }
     pthread_mutex_lock(&table_lock);
@@ -111,17 +114,20 @@ static void handle_create(struct vm_request *req)
     v->id = g_table->count + 1;
     v->vcpus = req->vcpus;
     v->ram_mb = req->ram_mb;
+    v->disk_mb = req->disk_mb;
     v->priority = req->priority;
     v->burst_ms = req->burst_ms;
     v->remaining_ms = req->burst_ms;
     v->state = VM_WAITING;
     v->arrival_ms = now_ms();
+    paging_init_vm(v);
+    record_save(v);
     g_table->count++;
     req->vm_id = v->id;
     pthread_mutex_unlock(&table_lock);
 
-    log_event("REQUEST vm%d cpu=%d ram=%dMB burst=%dms prio=%d",
-              req->vm_id, req->vcpus, req->ram_mb, req->burst_ms, req->priority);
+    log_event("REQUEST vm%d cpu=%d ram=%dMB disk=%dMB burst=%dms prio=%d",
+              req->vm_id, req->vcpus, req->ram_mb, req->disk_mb, req->burst_ms, req->priority);
     buf_put(req);
 }
 
@@ -156,6 +162,9 @@ void *control_thread(void *arg)
         case OP_STOP:
             if (vm_stop(req.vm_id) < 0)
                 log_event("STOP vm%d ignored: no such active VM", req.vm_id);
+            break;
+        case OP_SNAPSHOT:
+            vm_snapshot(req.vm_id);
             break;
         case OP_SHUTDOWN:
             log_event("SHUTDOWN requested by vmctl");

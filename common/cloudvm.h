@@ -5,6 +5,7 @@
 
 #define HOST_CPUS 4
 #define HOST_RAM_MB 2048
+#define HOST_DISK_MB 1024
 #define MAX_VMS 64
 #define MAX_RUNNING 2
 #define BUF_SIZE 8
@@ -17,9 +18,12 @@
 #define SHM_KEY 0x434c5632
 #define MSG_TYPE_CREATE 1
 #define MSG_TYPE_CONTROL 2
+#define DATA_DIR "data"
+#define RECORD_PATH "data/records.dat"
 #define LOG_DIR "logs"
 #define LOG_PATH "logs/cloudvm.log"
 #define WORKER_PATH "bin/vm_worker"
+#define BENCH_PATH "bin/bench"
 
 enum vm_state {
     VM_WAITING,
@@ -39,6 +43,7 @@ enum sched_policy {
 enum request_op {
     OP_CREATE = 1,
     OP_STOP,
+    OP_SNAPSHOT,
     OP_SHUTDOWN
 };
 
@@ -47,6 +52,7 @@ struct vm {
     pid_t pid;
     int vcpus;
     int ram_mb;
+    int disk_mb;
     int priority;
     int burst_ms;
     int remaining_ms;
@@ -54,6 +60,12 @@ struct vm {
     int slice_ms;
     int state;
     int stop_requested;
+    int frames;
+    int page_refs;
+    int fifo_faults;
+    int lru_faults;
+    int disk_reads;
+    int disk_writes;
     long seq;
     long arrival_ms;
     long start_ms;
@@ -68,11 +80,26 @@ struct vm_request {
     int vm_id;
     int vcpus;
     int ram_mb;
+    int disk_mb;
     int priority;
     int burst_ms;
 };
 
 #define REQ_SIZE (sizeof(struct vm_request) - sizeof(long))
+
+struct vm_record {
+    int id;
+    int state;
+    int vcpus;
+    int ram_mb;
+    int disk_mb;
+    int priority;
+    int burst_ms;
+    int fifo_faults;
+    int lru_faults;
+    long waiting_ms;
+    long turnaround_ms;
+};
 
 struct shm_table {
     int active;
@@ -82,6 +109,7 @@ struct shm_table {
     int count;
     int free_cpus;
     int free_ram;
+    int free_disk;
     int running;
     long start_ms;
     struct vm vms[MAX_VMS];

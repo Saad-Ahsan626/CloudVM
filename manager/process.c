@@ -6,6 +6,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "manager.h"
+#include "diskio.h"
 #include "process.h"
 #include "logger.h"
 #include "utils.h"
@@ -66,6 +67,7 @@ static void release_resources(const struct vm *v)
     pthread_mutex_lock(&res_lock);
     g_table->free_cpus += v->vcpus;
     g_table->free_ram += v->ram_mb;
+    g_table->free_disk += v->disk_mb;
     pthread_cond_broadcast(&res_cond);
     pthread_mutex_unlock(&res_lock);
 }
@@ -88,6 +90,10 @@ static void finish_vm(struct vm *v, int status)
         v->state = VM_STOPPED;
         log_event("STOPPED vm%d pid=%d", v->id, (int)v->pid);
     }
+    log_event("PAGES vm%d refs=%d frames=%d faults fifo=%d lru=%d",
+              v->id, v->page_refs, v->frames, v->fifo_faults, v->lru_faults);
+    record_save(v);
+    disk_delete(v->id);
     release_resources(v);
 }
 
@@ -119,6 +125,7 @@ int vm_stop(int id)
         v->finish_ms = now_ms();
         pthread_cond_broadcast(&res_cond);
         pthread_mutex_unlock(&res_lock);
+        record_save(v);
         log_event("STOPPED vm%d before it was admitted", v->id);
     } else {
         pthread_mutex_lock(&res_lock);
@@ -131,6 +138,21 @@ int vm_stop(int id)
     return result;
 }
 
+int vm_snapshot(int id)
+{
+    int result = -1;
+    pthread_mutex_lock(&table_lock);
+    struct vm *v = find_vm_by_id(id);
+    if (v && (v->state == VM_READY || v->state == VM_RUNNING || v->state == VM_PAUSED))
+        result = disk_snapshot(id);
+    pthread_mutex_unlock(&table_lock);
+    if (result == 0)
+        log_event("SNAPSHOT vm%d saved in %s/vm%d_snapshot.img", id, DATA_DIR, id);
+    else
+        log_event("SNAPSHOT vm%d failed", id);
+    return result;
+}
+
 void vm_kill_all(void)
 {
     vm_reap_all();
@@ -139,6 +161,7 @@ void vm_kill_all(void)
         struct vm *v = &g_table->vms[i];
         if (v->state == VM_WAITING) {
             v->state = VM_STOPPED;
+            record_save(v);
             continue;
         }
         if (v->state != VM_READY && v->state != VM_RUNNING && v->state != VM_PAUSED)

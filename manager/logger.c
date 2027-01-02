@@ -20,6 +20,7 @@ static void logger_child(int read_fd, FILE *f)
 {
     signal(SIGINT, SIG_IGN);
     signal(SIGTERM, SIG_IGN);
+    signal(SIGHUP, SIG_IGN);
     fprintf(f, "======== CloudVM manager session ========\n");
     fflush(f);
     char buf[1024];

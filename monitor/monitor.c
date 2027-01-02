@@ -27,7 +27,7 @@ int main(void)
     while (!quit) {
         if (!t)
             t = shm_attach_readonly();
-        if (t && !t->active) {
+        if (t && !manager_alive(t)) {
             shmdt(t);
             t = NULL;
         }
@@ -37,6 +37,8 @@ int main(void)
             printf("Manager pid: %d   Uptime: %ld s\n", (int)t->manager_pid,
                    (now_ms() - t->start_ms) / 1000);
             print_table(t);
+            printf("\n");
+            print_memory(t);
         } else {
             printf("Waiting for the manager to start (./bin/manager)...\n");
         }

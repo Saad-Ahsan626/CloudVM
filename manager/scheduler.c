@@ -1,5 +1,6 @@
 #include <signal.h>
 #include "manager.h"
+#include "diskio.h"
 #include "scheduler.h"
 #include "logger.h"
 #include "process.h"
@@ -101,14 +102,15 @@ static void dispatch(int running)
             best->stop_requested = 1;
             continue;
         }
+        best->state = VM_RUNNING;
+        best->slice_ms = 0;
         if (best->start_ms == 0) {
             best->start_ms = now_ms();
             log_event("START vm%d pid=%d prio=%d", best->id, (int)best->pid, best->priority);
+            record_save(best);
         } else {
             log_event("RESUME vm%d remaining=%dms", best->id, best->remaining_ms);
         }
-        best->state = VM_RUNNING;
-        best->slice_ms = 0;
         running++;
     }
     g_table->running = running;

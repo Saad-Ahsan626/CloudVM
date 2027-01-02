@@ -15,14 +15,17 @@ static void usage(void)
     fprintf(stderr,
             "Usage:\n"
             "  vmctl  (opens the menu)\n"
-            "  vmctl create [--cpu N] [--ram MB] [--burst MS] [--prio P] [--count N]\n"
+            "  vmctl create [--cpu N] [--ram MB] [--disk MB] [--burst MS] [--prio P] [--count N]\n"
             "  vmctl stop <vm_id>\n"
             "  vmctl list\n"
+            "  vmctl memory\n"
+            "  vmctl snapshot <vm_id>\n"
+            "  vmctl records\n"
             "  vmctl shutdown\n"
             "\n"
-            "Defaults: --cpu 1 --ram 256 --burst 3000 --prio 5 --count 1\n"
-            "Limits:   cpu 1-%d, ram 1-%d MB, prio %d-%d (lower runs first)\n",
-            HOST_CPUS, HOST_RAM_MB, MIN_PRIORITY, MAX_PRIORITY);
+            "Defaults: --cpu 1 --ram 256 --disk 64 --burst 3000 --prio 5 --count 1\n"
+            "Limits:   cpu 1-%d, ram 1-%d MB, disk 1-%d MB, prio %d-%d (lower runs first)\n",
+            HOST_CPUS, HOST_RAM_MB, HOST_DISK_MB, MIN_PRIORITY, MAX_PRIORITY);
     exit(EXIT_FAILURE);
 }
 
@@ -41,7 +44,7 @@ static int parse_int(const char *s, int min, int max, const char *what)
 static int open_queue(void)
 {
     int qid = msgget(MSG_KEY, 0);
-    if (qid < 0) {
+    if (qid < 0 || !manager_running()) {
         fprintf(stderr, "vmctl: manager is not running (start ./bin/manager first)\n");
         exit(EXIT_FAILURE);
     }
@@ -60,8 +63,8 @@ static void create_vms(struct vm_request *req, int count)
     int qid = open_queue();
     for (int i = 0; i < count; i++) {
         send_request(qid, req);
-        printf("Request sent: create VM (cpu=%d ram=%dMB burst=%dms prio=%d)\n",
-               req->vcpus, req->ram_mb, req->burst_ms, req->priority);
+        printf("Request sent: create VM (cpu=%d ram=%dMB disk=%dMB burst=%dms prio=%d)\n",
+               req->vcpus, req->ram_mb, req->disk_mb, req->burst_ms, req->priority);
     }
 }
 
@@ -72,6 +75,7 @@ static int cmd_create(int argc, char **argv)
     req.op = OP_CREATE;
     req.vcpus = 1;
     req.ram_mb = 256;
+    req.disk_mb = 64;
     req.burst_ms = 3000;
     req.priority = 5;
     int count = 1;
@@ -83,6 +87,8 @@ static int cmd_create(int argc, char **argv)
             req.vcpus = parse_int(argv[++i], 1, HOST_CPUS, "cpu");
         else if (strcmp(argv[i], "--ram") == 0)
             req.ram_mb = parse_int(argv[++i], 1, HOST_RAM_MB, "ram");
+        else if (strcmp(argv[i], "--disk") == 0)
+            req.disk_mb = parse_int(argv[++i], 1, HOST_DISK_MB, "disk");
         else if (strcmp(argv[i], "--burst") == 0)
             req.burst_ms = parse_int(argv[++i], 1, MAX_BURST_MS, "burst");
         else if (strcmp(argv[i], "--prio") == 0)
@@ -97,44 +103,52 @@ static int cmd_create(int argc, char **argv)
     return EXIT_SUCCESS;
 }
 
-static void stop_vm(int id)
+static void send_control(int op, int id)
 {
     struct vm_request req;
     memset(&req, 0, sizeof(req));
-    req.op = OP_STOP;
+    req.op = op;
     req.vm_id = id;
     send_request(open_queue(), &req);
-    printf("Request sent: stop vm%d\n", id);
 }
 
 static int cmd_stop(int argc, char **argv)
 {
     if (argc != 3)
         usage();
-    stop_vm(parse_int(argv[2], 1, MAX_VMS, "vm id"));
+    int id = parse_int(argv[2], 1, MAX_VMS, "vm id");
+    send_control(OP_STOP, id);
+    printf("Request sent: stop vm%d\n", id);
+    return EXIT_SUCCESS;
+}
+
+static int cmd_snapshot(int argc, char **argv)
+{
+    if (argc != 3)
+        usage();
+    int id = parse_int(argv[2], 1, MAX_VMS, "vm id");
+    send_control(OP_SNAPSHOT, id);
+    printf("Request sent: snapshot vm%d\n", id);
     return EXIT_SUCCESS;
 }
 
 static int cmd_shutdown(void)
 {
-    struct vm_request req;
-    memset(&req, 0, sizeof(req));
-    req.op = OP_SHUTDOWN;
-    send_request(open_queue(), &req);
+    send_control(OP_SHUTDOWN, 0);
     printf("Request sent: shutdown manager\n");
     return EXIT_SUCCESS;
 }
 
-static int cmd_list(void)
+static int cmd_show(void (*print_screen)(const struct shm_table *))
 {
     const struct shm_table *t = shm_attach_readonly();
-    if (!t || !t->active) {
+    if (!t || !manager_alive(t)) {
         fprintf(stderr, "vmctl: manager is not running (start ./bin/manager first)\n");
         if (t)
             shmdt(t);
         return EXIT_FAILURE;
     }
-    print_table(t);
+    print_screen(t);
     shmdt(t);
     return EXIT_SUCCESS;
 }
@@ -167,6 +181,7 @@ static void menu_create(int many)
         count = read_number("How many VMs", 1, MAX_VMS);
     req.vcpus = read_number("CPUs", 1, HOST_CPUS);
     req.ram_mb = read_number("RAM in MB", 1, HOST_RAM_MB);
+    req.disk_mb = read_number("Disk in MB", 1, HOST_DISK_MB);
     req.burst_ms = read_number("Burst time in ms", 1, MAX_BURST_MS);
     req.priority = read_number("Priority, lower runs first", MIN_PRIORITY, MAX_PRIORITY);
     create_vms(&req, count);
@@ -183,7 +198,7 @@ static int menu(void)
         printf("\n");
         if (choice == 0)
             return 0;
-        if (msgget(MSG_KEY, 0) < 0) {
+        if (!manager_running()) {
             printf("Manager is not running\n");
             continue;
         }
@@ -203,7 +218,15 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "stop") == 0)
         return cmd_stop(argc, argv);
     if (strcmp(argv[1], "list") == 0)
-        return cmd_list();
+        return cmd_show(print_table);
+    if (strcmp(argv[1], "memory") == 0)
+        return cmd_show(print_memory);
+    if (strcmp(argv[1], "snapshot") == 0)
+        return cmd_snapshot(argc, argv);
+    if (strcmp(argv[1], "records") == 0) {
+        print_records();
+        return EXIT_SUCCESS;
+    }
     if (strcmp(argv[1], "shutdown") == 0)
         return cmd_shutdown();
     usage();

@@ -8,9 +8,11 @@
 #include "manager.h"
 #include "allocator.h"
 #include "buffer.h"
+#include "diskio.h"
 #include "ipc.h"
 #include "logger.h"
 #include "menu.h"
+#include "paging.h"
 #include "process.h"
 #include "scheduler.h"
 #include "utils.h"
@@ -52,6 +54,16 @@ static void start_thread(pthread_t *t, void *(*fn)(void *), const char *name)
     }
 }
 
+static int another_manager(void)
+{
+    pid_t other = ipc_running_manager();
+    if (other <= 0)
+        return 0;
+    fprintf(stderr, "Manager is already running (pid %d). Stop it with ./bin/vmctl shutdown.\n",
+            (int)other);
+    return 1;
+}
+
 static void print_summary(void)
 {
     int done = 0;
@@ -67,6 +79,8 @@ static void print_summary(void)
     }
     printf("\n================ CloudVM summary ================\n");
     print_table(g_table);
+    printf("\n");
+    print_memory(g_table);
     printf("\nCompleted VMs: %d", done);
     if (done > 0)
         printf("   Average waiting: %.1f ms   Average turnaround: %.1f ms",
@@ -80,8 +94,8 @@ static void print_summary(void)
 
 int main(int argc, char **argv)
 {
-    int policy = POLICY_RR;
-    int quantum_ms = RR_QUANTUM_MS;
+    int policy = -1;
+    int quantum_ms = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--policy") == 0 && i + 1 < argc) {
@@ -103,12 +117,16 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    pid_t other = ipc_running_manager();
-    if (other > 0) {
-        fprintf(stderr, "Manager is already running (pid %d). Stop it with ./bin/vmctl shutdown.\n",
-                (int)other);
+    if (another_manager())
         return EXIT_FAILURE;
+    if (policy < 0 && menu_available()) {
+        if (menu_choose_policy(&policy, &quantum_ms) < 0 || another_manager())
+            return EXIT_FAILURE;
     }
+    if (policy < 0)
+        policy = POLICY_RR;
+    if (quantum_ms == 0)
+        quantum_ms = RR_QUANTUM_MS;
     if (ipc_create() < 0)
         die("ipc_create");
     g_table->active = 1;
@@ -117,8 +135,14 @@ int main(int argc, char **argv)
     g_table->quantum_ms = quantum_ms;
     g_table->free_cpus = HOST_CPUS;
     g_table->free_ram = HOST_RAM_MB;
+    g_table->free_disk = HOST_DISK_MB;
     g_table->start_ms = now_ms();
 
+    if (disk_start() < 0) {
+        perror("Cannot open " RECORD_PATH);
+        ipc_destroy();
+        return EXIT_FAILURE;
+    }
     if (logger_start() < 0) {
         perror("Cannot open " LOG_PATH);
         ipc_destroy();
@@ -131,6 +155,7 @@ int main(int argc, char **argv)
     sigemptyset(&stop_set);
     sigaddset(&stop_set, SIGINT);
     sigaddset(&stop_set, SIGTERM);
+    sigaddset(&stop_set, SIGHUP);
     pthread_sigmask(SIG_BLOCK, &stop_set, NULL);
 
     buf_init();
@@ -139,10 +164,12 @@ int main(int argc, char **argv)
     pthread_t req_tid;
     pthread_t ctl_tid;
     pthread_t alloc_tid;
+    pthread_t admit_tid;
     pthread_t sched_tid;
+    pthread_t page_tid;
     pthread_t menu_tid;
-    log_event("MANAGER started pid=%d policy=%s quantum=%dms host=%d CPU / %dMB",
-              (int)getpid(), policy_name(policy), quantum_ms, HOST_CPUS, HOST_RAM_MB);
+    log_event("MANAGER started pid=%d policy=%s quantum=%dms host=%d CPU / %dMB / %dMB disk",
+              (int)getpid(), policy_name(policy), quantum_ms, HOST_CPUS, HOST_RAM_MB, HOST_DISK_MB);
     int use_menu = menu_available();
     if (use_menu)
         logger_hide();
@@ -152,13 +179,20 @@ int main(int argc, char **argv)
     start_thread(&req_tid, request_thread, "request thread");
     start_thread(&ctl_tid, control_thread, "control thread");
     start_thread(&alloc_tid, allocator_thread, "allocator thread");
+    start_thread(&admit_tid, admit_thread, "admit thread");
     start_thread(&sched_tid, scheduler_thread, "scheduler thread");
+    start_thread(&page_tid, paging_thread, "paging thread");
     if (use_menu)
         start_thread(&menu_tid, menu_thread, "menu thread");
 
     int sig = 0;
     sigwait(&stop_set, &sig);
-    log_event("MANAGER shutting down (%s)", sig == SIGINT ? "Ctrl+C" : "shutdown request");
+    const char *reason = "shutdown request";
+    if (sig == SIGINT)
+        reason = "Ctrl+C";
+    else if (sig == SIGHUP)
+        reason = "terminal closed";
+    log_event("MANAGER shutting down (%s)", reason);
 
     g_running = 0;
     ipc_close_queue();
@@ -170,7 +204,9 @@ int main(int argc, char **argv)
     pthread_join(req_tid, NULL);
     pthread_join(ctl_tid, NULL);
     pthread_join(alloc_tid, NULL);
+    pthread_join(admit_tid, NULL);
     pthread_join(sched_tid, NULL);
+    pthread_join(page_tid, NULL);
     if (use_menu)
         pthread_join(menu_tid, NULL);
 
